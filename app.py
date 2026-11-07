@@ -9,6 +9,8 @@ import sqlite3
 
 from flask import Flask, g, jsonify, request
 
+from werkzeug.security import generate_password_hash, check_password_hash
+
 DATABASE = "recipes.db"
 
 app = Flask(__name__)
@@ -60,30 +62,69 @@ def get_recipe(recipe_id):
     return jsonify(recipe_to_dict(row))
 
 
-@app.post("/recipes")
-def create_recipe():
+@app.post("/register")
+def register():
     data = request.get_json(silent=True)
-    if not data or not data.get("title") or not data.get("ingredients"):
-        return jsonify({"error": "title and ingredients are required"}), 400
+    if not data:
+        return jsonify({"error": "a JSON body is required"}), 400
+
+    email = data.get("email")
+    username = data.get("username")
+    password = data.get("password")
+
+    if not email or not username or not password:
+        return jsonify({"error": "email, username, and password are required"}), 400
+
+    password_hash = generate_password_hash(password)
+
     db = get_db()
     try:
         cur = db.execute(
-            "INSERT INTO recipes (title, ingredients, instructions, is_public)"
-            " VALUES (?, ?, ?, ?)",
-            (
-                data["title"],
-                data["ingredients"],
-                data.get("instructions", ""),
-                1 if data.get("is_public", True) else 0,
-            ),
+            """
+            INSERT INTO users (email, username, password_hash)
+            VALUES (?, ?, ?)
+            """,
+            (email, username, password_hash),
         )
         db.commit()
     except sqlite3.IntegrityError:
-        return jsonify({"error": "a recipe with that title already exists"}), 409
-    row = db.execute(
-        "SELECT * FROM recipes WHERE id = ?", (cur.lastrowid,)
+        # could be duplicate email OR username
+        return jsonify({"error": "email or username already in use"}), 409
+
+    user_id = cur.lastrowid
+    return jsonify({"id": user_id, "email": email, "username": username}), 201
+
+
+@app.post("/login")
+def login():
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({"error": "a JSON body is required"}), 400
+
+    username = data.get("username")
+    password = data.get("password")
+
+    if not username or not password:
+        return jsonify({"error": "username and password are required"}), 400
+
+    db = get_db()
+    user = db.execute(
+        "SELECT id, email, username, password_hash FROM users WHERE username = ?",
+        (username,),
     ).fetchone()
-    return jsonify(recipe_to_dict(row)), 201
+
+    # Generic failure: user not found OR password mismatch
+    if user is None or not check_password_hash(user["password_hash"], password):
+        return jsonify({"error": "Invalid credentials"}), 401
+
+    # Success: return safe identity info only
+    return jsonify(
+        {
+            "id": user["id"],
+            "email": user["email"],
+            "username": user["username"],
+        }
+    ), 200
 
 
 @app.patch("/recipes/<int:recipe_id>")
