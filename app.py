@@ -14,6 +14,7 @@ from flask import Flask, g, jsonify, request
 
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
+from functools import wraps
 
 # Load variables from .env into environment
 load_dotenv()
@@ -70,6 +71,32 @@ def get_recipe(recipe_id):
     if row is None:
         return jsonify({"error": "recipe not found"}), 404
     return jsonify(recipe_to_dict(row))
+
+def token_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth_header = request.headers.get("Authorization")
+        if not auth_header or not auth_header.startswith("Bearer "):
+            return jsonify({"error": "Missing or invalid Authorization header"}), 401
+
+        token = auth_header.split(" ", 1)[1]
+
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        except jwt.ExpiredSignatureError:
+            return jsonify({"error": "Token has expired"}), 401
+        except jwt.InvalidTokenError:
+            return jsonify({"error": "Invalid token"}), 401
+
+        # attach user info for later use
+        g.current_user = {
+            "id": payload.get("user_id"),
+            "role": payload.get("role"),
+        }
+
+        return f(*args, **kwargs)
+
+    return decorated
 
 
 @app.route("/recipes", methods=["POST"])
@@ -284,27 +311,11 @@ def update_recipe(recipe_id):
     return jsonify(recipe_to_dict(row))
 
 @app.delete("/recipes/<int:recipe_id>")
+@token_required
 def delete_recipe(recipe_id):
-    # 1. Authenticate: get user from token
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing or invalid Authorization header"}), 401
-
-    token = auth_header.split(" ", 1)[1]
-
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        return jsonify({"error": "Token expired, please log in again"}), 401
-    except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid token"}), 401
-
-    current_user_id = payload.get("sub")
-    current_user_role = payload.get("role")
-
     db = get_db()
 
-    # 2. Load the recipe and check ownership / admin
+    # 1. Load the recipe
     recipe = db.execute(
         "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
@@ -312,23 +323,24 @@ def delete_recipe(recipe_id):
     if recipe is None:
         return jsonify({"error": "recipe not found"}), 404
 
+    # 2. Ownership / admin check using g
+    current_user_id = g.current_user["id"]
+    current_user_role = g.current_user["role"]
+
     is_owner = str(recipe["owner_id"]) == str(current_user_id)
     is_admin = current_user_role == "admin"
 
     if not (is_owner or is_admin):
-        # Authenticated but not allowed to delete this resource
         return jsonify({"error": "forbidden"}), 403
 
-    # 3. Actually delete
+    # 3. Delete
     cur = db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
     db.commit()
 
-    # cur.rowcount should be 1 here, but keep a safety check
     if cur.rowcount == 0:
         return jsonify({"error": "recipe not found"}), 404
 
     return "", 204
-
 
 if __name__ == "__main__":
     app.run(debug=True)
