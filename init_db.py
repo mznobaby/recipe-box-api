@@ -1,49 +1,65 @@
-"""Create and seed recipes.db. Run once after cloning: python init_db.py"""
-
 import sqlite3
+from werkzeug.security import generate_password_hash
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS recipes (
-    id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL UNIQUE,
-    ingredients TEXT NOT NULL,
-    instructions TEXT NOT NULL DEFAULT '',
-    is_public INTEGER NOT NULL DEFAULT 1
-);
-"""
+DB_NAME = "recipes.db"
 
-SEED = [
-    (
-        "Shakshuka",
-        "eggs, tomatoes, peppers, onion, cumin, paprika",
-        "Simmer the sauce, crack in the eggs, cover until just set.",
-        1,
-    ),
-    (
-        "Overnight oats",
-        "rolled oats, milk, yogurt, chia seeds, honey",
-        "Stir everything together and refrigerate overnight.",
-        1,
-    ),
-    (
-        "Secret family hot sauce",
-        "habaneros, garlic, vinegar, a secret ingredient",
-        "If we wrote it down here, it wouldn't be a secret.",
-        0,
-    ),
-]
+def main():
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
 
-connection = sqlite3.connect("recipes.db")
-connection.executescript(SCHEMA)
-existing = connection.execute("SELECT COUNT(*) FROM recipes").fetchone()[0]
-if existing == 0:
-    connection.executemany(
-        "INSERT INTO recipes (title, ingredients, instructions, is_public)"
-        " VALUES (?, ?, ?, ?)",
-        SEED,
-    )
-    connection.commit()
-    print(f"Created recipes.db and seeded {len(SEED)} recipes.")
-else:
-    print(f"recipes.db already has {existing} recipes - nothing to do.")
-connection.close()
+    # 1. Run schema.sql to create tables
+    with open("schema.sql", "r", encoding="utf-8") as f:
+        conn.executescript(f.read())
+
+    # 2. Seed users if table is empty
+    cur = conn.execute("SELECT COUNT(*) AS count FROM users")
+    count = cur.fetchone()["count"]
+    if count == 0:
+        conn.execute(
+            "INSERT INTO users (email, username, password_hash) VALUES (?, ?, ?)",
+            ("alice@example.com", "alice", generate_password_hash("correcthorse")),
+        )
+        conn.execute(
+            "INSERT INTO users (email, username, password_hash) VALUES (?, ?, ?)",
+            ("bob@example.com", "bob", generate_password_hash("hunter2")),
+        )
+        conn.commit()
+        print("Seeded users: alice / correcthorse, bob / hunter2")
+    else:
+        print("Users already seeded")
+
+    # 3. Seed recipes if table is empty
+    cur = conn.execute("SELECT COUNT(*) AS count FROM recipes")
+    count = cur.fetchone()["count"]
+    if count == 0:
+        # Get user ids
+        alice_id = conn.execute(
+            "SELECT id FROM users WHERE username = ?", ("alice",)
+        ).fetchone()["id"]
+        bob_id = conn.execute(
+            "SELECT id FROM users WHERE username = ?", ("bob",)
+        ).fetchone()["id"]
+
+        conn.execute(
+            """
+            INSERT INTO recipes (title, ingredients, instructions, is_public, owner_id)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("Alice Pancakes", "flour, eggs, milk", "mix and fry", 1, alice_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO recipes (title, ingredients, instructions, is_public, owner_id)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("Bob Salad", "lettuce, tomato", "chop and toss", 1, bob_id),
+        )
+        conn.commit()
+        print("Seeded 2 recipes.")
+    else:
+        print("Recipes already seeded")
+
+    conn.close()
+
+if __name__ == "__main__":
+    main()
